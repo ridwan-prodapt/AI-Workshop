@@ -1,0 +1,836 @@
+<!-- =============================
+FILE 1: IoT Device Monitoring Dashboard (single-file HTML)
+============================= -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>IoT Device Monitoring Dashboard</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    /* Minimal scrollbar polish */
+    ::-webkit-scrollbar { height: 8px; width: 8px; }
+    ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 9999px; }
+  </style>
+</head>
+<body class="bg-slate-50 text-slate-900">
+  <div class="max-w-7xl mx-auto p-4 md:p-6">
+    <!-- Header -->
+    <header class="flex flex-col md:flex-row md:items-center md:justify-between gap-3 mb-6">
+      <div>
+        <h1 class="text-2xl md:text-3xl font-semibold">IoT Device Monitoring</h1>
+        <p class="text-sm text-slate-600">Simulated dashboard for an IoT practice team</p>
+      </div>
+      <div class="flex flex-wrap items-center gap-2">
+        <!-- Add Demo Device -->
+        <button id="addDeviceBtn" class="px-3 py-2 text-sm rounded-lg bg-slate-900 text-white hover:bg-slate-800">Add Demo Device</button>
+        <!-- Auto Refresh -->
+        <label class="text-sm">Auto refresh</label>
+        <select id="refreshSelect" class="px-3 py-2 text-sm rounded-lg border border-slate-300 bg-white">
+          <option value="off">Off</option>
+          <option value="5">Every 5s</option>
+          <option value="10" selected>Every 10s</option>
+          <option value="30">Every 30s</option>
+          <option value="60">Every 60s</option>
+        </select>
+        <span id="lastUpdated" class="text-xs text-slate-500">—</span>
+      </div>
+    </header>
+
+    <!-- Summary Bar -->
+    <section class="grid grid-cols-2 md:grid-cols-4 gap-3 mb-6">
+      <div class="bg-white rounded-xl shadow p-4">
+        <div class="text-xs text-slate-500">Total Devices</div>
+        <div id="statTotal" class="text-2xl font-semibold">0</div>
+      </div>
+      <div class="bg-white rounded-xl shadow p-4">
+        <div class="text-xs text-slate-500">Online</div>
+        <div id="statOnline" class="text-2xl font-semibold">0</div>
+      </div>
+      <div class="bg-white rounded-xl shadow p-4">
+        <div class="text-xs text-slate-500">Offline</div>
+        <div id="statOffline" class="text-2xl font-semibold">0</div>
+      </div>
+      <div class="bg-white rounded-xl shadow p-4">
+        <div class="text-xs text-slate-500">Active Alerts</div>
+        <div id="statAlerts" class="text-2xl font-semibold">0</div>
+      </div>
+    </section>
+
+    <!-- Main -->
+    <main class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+      <!-- Devices Grid -->
+      <section class="lg:col-span-2">
+        <div id="devicesGrid" class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4"></div>
+      </section>
+
+      <!-- Alerts Panel -->
+      <aside class="bg-white rounded-xl shadow p-4 h-fit">
+        <div class="flex items-center justify-between mb-3">
+          <h2 class="text-lg font-semibold">Alerts</h2>
+          <button id="clearAlerts" class="text-xs px-2 py-1 rounded-md border border-slate-300 hover:bg-slate-50">Clear</button>
+        </div>
+        <div id="alertsList" class="space-y-2 max-h-[60vh] overflow-y-auto text-sm"></div>
+      </aside>
+    </main>
+  </div>
+
+  <script>
+    // —————————— Utilities ——————————
+    const nowIso = () => new Date().toLocaleString();
+    const rand = (min, max) => Math.floor(Math.random() * (max - min + 1)) + min;
+    const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
+
+    // —————————— Data Model ——————————
+    const deviceTypes = [
+      { type: 'Temperature Sensor', unit: '°C', range: [15, 45] },
+      { type: 'Motion Detector', unit: 'motion', range: [0, 1] },
+      { type: 'Smart Light', unit: '%', range: [0, 100] },
+      { type: 'Humidity Sensor', unit: '%', range: [20, 90] },
+      { type: 'Air Quality', unit: 'AQI', range: [10, 250] }
+    ];
+
+    let devices = [];
+    let alerts = [];
+    let refreshTimer = null;
+
+    function createDevice() {
+      const conf = pick(deviceTypes);
+      return {
+        id: `DEV-${Math.random().toString(36).slice(2, 8).toUpperCase()}`,
+        name: `${conf.type} ${rand(100, 999)}`,
+        type: conf.type,
+        unit: conf.unit,
+        status: Math.random() < 0.85 ? 'online' : 'offline',
+        reading: rand(conf.range[0], conf.range[1]),
+        battery: rand(10, 100),
+        lastSeen: nowIso(),
+        rebooting: false
+      };
+    }
+
+    // —————————— UI Rendering ——————————
+    const grid = document.getElementById('devicesGrid');
+    const statTotal = document.getElementById('statTotal');
+    const statOnline = document.getElementById('statOnline');
+    const statOffline = document.getElementById('statOffline');
+    const statAlerts = document.getElementById('statAlerts');
+    const alertsList = document.getElementById('alertsList');
+    const lastUpdated = document.getElementById('lastUpdated');
+
+    function render() {
+      // Stats
+      statTotal.textContent = devices.length;
+      statOnline.textContent = devices.filter(d => d.status === 'online').length;
+      statOffline.textContent = devices.filter(d => d.status === 'offline').length;
+      statAlerts.textContent = alerts.length;
+
+      // Cards
+      grid.innerHTML = devices.map(d => `
+        <div class="bg-white rounded-xl shadow p-4 flex flex-col gap-3">
+          <div class="flex items-start justify-between">
+            <div>
+              <div class="text-sm text-slate-500">${d.id}</div>
+              <div class="font-semibold">${d.name}</div>
+              <div class="text-xs text-slate-500">${d.type}</div>
+            </div>
+            <span class="px-2 py-1 text-xs rounded-full ${d.status === 'online' ? 'bg-green-100 text-green-700' : 'bg-red-100 text-red-700'}">${d.status}</span>
+          </div>
+          <div class="grid grid-cols-2 gap-3 text-sm">
+            <div>
+              <div class="text-xs text-slate-500">Reading</div>
+              <div class="font-medium">${d.reading} ${d.unit}</div>
+            </div>
+            <div>
+              <div class="text-xs text-slate-500">Battery</div>
+              <div class="font-medium">${d.battery}%</div>
+            </div>
+            <div>
+              <div class="text-xs text-slate-500">Last seen</div>
+              <div class="font-medium">${d.lastSeen}</div>
+            </div>
+          </div>
+          <div class="flex items-center gap-2 mt-1">
+            <button class="px-3 py-2 text-xs rounded-lg border border-slate-300 hover:bg-slate-50" onclick="togglePower('${d.id}')">${d.status === 'online' ? 'Power Off' : 'Power On'}</button>
+            <button class="px-3 py-2 text-xs rounded-lg bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-50" ${d.rebooting ? 'disabled' : ''} onclick="reboot('${d.id}')">${d.rebooting ? 'Rebooting…' : 'Reboot'}</button>
+          </div>
+        </div>
+      `).join('');
+
+      // Alerts
+      alertsList.innerHTML = alerts.length === 0 ?
+        '<div class="text-slate-500 text-sm">No active alerts</div>' :
+        alerts.map(a => `
+          <div class="p-3 rounded-lg border ${a.severity === 'high' ? 'border-red-200 bg-red-50' : a.severity === 'medium' ? 'border-amber-200 bg-amber-50' : 'border-sky-200 bg-sky-50'}">
+            <div class="text-xs text-slate-500">${a.time}</div>
+            <div class="font-medium">${a.title}</div>
+            <div class="text-sm">${a.text}</div>
+          </div>
+        `).join('');
+
+      lastUpdated.textContent = `Updated ${nowIso()}`;
+    }
+
+    // —————————— Controls ——————————
+    function togglePower(id) {
+      const d = devices.find(x => x.id === id);
+      if (!d) return;
+      d.status = d.status === 'online' ? 'offline' : 'online';
+      d.lastSeen = nowIso();
+      render();
+    }
+
+    function reboot(id) {
+      const d = devices.find(x => x.id === id);
+      if (!d || d.rebooting) return;
+      d.rebooting = true;
+      render();
+      setTimeout(() => {
+        d.rebooting = false;
+        d.status = 'online';
+        d.lastSeen = nowIso();
+        pushAlert('info', `Reboot complete: ${d.name}`, `Automated diagnostic confirms healthy boot sequence for ${d.id}. Rationale: device responded to ping and sensor feed resumed within 10s.`);
+        render();
+      }, 1500 + rand(0, 1500));
+    }
+
+    document.getElementById('addDeviceBtn').addEventListener('click', () => {
+      devices.push(createDevice());
+      evaluateAlerts();
+      render();
+    });
+
+    document.getElementById('clearAlerts').addEventListener('click', () => {
+      alerts = [];
+      render();
+    });
+
+    document.getElementById('refreshSelect').addEventListener('change', (e) => {
+      const v = e.target.value;
+      if (refreshTimer) clearInterval(refreshTimer);
+      if (v !== 'off') {
+        refreshTimer = setInterval(() => { simulateTick(); }, Number(v) * 1000);
+      }
+    });
+
+    // —————————— Simulation ——————————
+    function simulateTick() {
+      devices.forEach(d => {
+        // Random small drifts
+        if (d.status === 'online') {
+          const conf = deviceTypes.find(t => t.type === d.type);
+          const jitter = conf.unit === 'motion' ? (Math.random() < 0.1 ? 1 : 0) : rand(-3, 3);
+          d.reading = Math.min(conf.range[1], Math.max(conf.range[0], d.reading + jitter));
+          d.battery = Math.max(0, d.battery - (Math.random() < 0.5 ? 0 : 1));
+          d.lastSeen = nowIso();
+          // Random outage
+          if (Math.random() < 0.02) d.status = 'offline';
+        } else {
+          // Chance to come back online
+          if (Math.random() < 0.1) d.status = 'online';
+        }
+      });
+      evaluateAlerts();
+      render();
+    }
+
+    function pushAlert(severity, title, text) {
+      alerts.unshift({ severity, title, text, time: nowIso() });
+      if (alerts.length > 100) alerts.pop();
+    }
+
+    // Gemini-style AI Heuristics for Alerts (rule-based domain knowledge)
+    function evaluateAlerts() {
+      alerts = alerts.filter(a => a.persist); // keep persistent if any (none by default)
+      devices.forEach(d => {
+        // 1) Battery low
+        if (d.battery <= 15) {
+          pushAlert('medium', `Low battery: ${d.name}`, `Rationale: battery at ${d.battery}%. Industry heuristic: trigger at ≤ 20% to prevent brownouts on edge sensors.`);
+        }
+        // 2) Offline device
+        if (d.status === 'offline') {
+          pushAlert('high', `Device offline: ${d.name}`, `Rationale: no telemetry since ${d.lastSeen}. Heuristic: escalate when connectivity drops or heartbeats lapse.`);
+        }
+        // 3) Temperature out-of-range
+        if (d.type === 'Temperature Sensor' && (d.reading < 18 || d.reading > 40)) {
+          pushAlert('high', `Thermal anomaly: ${d.name}`, `Rationale: reading ${d.reading}°C outside safe band 18–40°C. Heuristic aligns to typical equipment room thresholds.`);
+        }
+        // 4) Air quality poor
+        if (d.type === 'Air Quality' && d.reading > 150) {
+          pushAlert('medium', `Elevated AQI: ${d.name}`, `Rationale: AQI ${d.reading} exceeds 150. Heuristic: warn above unhealthy levels to protect sensitive equipment areas.`);
+        }
+        // 5) Motion bursts
+        if (d.type === 'Motion Detector' && d.reading > 0) {
+          pushAlert('info', `Motion detected: ${d.name}`, `Rationale: motion event=1. Heuristic: informational alert for occupancy or security review.`);
+        }
+      });
+    }
+
+    // —————————— Boot ——————————
+    for (let i = 0; i < 6; i++) devices.push(createDevice());
+    evaluateAlerts();
+    render();
+    // start default 10s
+    document.getElementById('refreshSelect').dispatchEvent(new Event('change'));
+  </script>
+</body>
+</html>
+
+
+<!-- =============================
+FILE 2: IT Asset Tracker Dashboard (single-file HTML)
+============================= -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>IT Asset Tracker</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-slate-50 text-slate-900">
+  <div class="max-w-7xl mx-auto p-4 md:p-6">
+    <header class="flex flex-col md:flex-row md:items-center md:justify-between gap-3 mb-6">
+      <div>
+        <h1 class="text-2xl md:text-3xl font-semibold">IT Asset Tracker</h1>
+        <p class="text-sm text-slate-600">Track laptops, phones, and tablets</p>
+      </div>
+      <div class="flex flex-wrap items-center gap-2">
+        <button id="addAssetBtn" class="px-3 py-2 text-sm rounded-lg bg-slate-900 text-white hover:bg-slate-800">Add Demo Asset</button>
+        <label class="text-sm">Auto refresh</label>
+        <select id="assetRefresh" class="px-3 py-2 text-sm rounded-lg border border-slate-300 bg-white">
+          <option value="off">Off</option>
+          <option value="5">Every 5s</option>
+          <option value="10" selected>Every 10s</option>
+          <option value="30">Every 30s</option>
+          <option value="60">Every 60s</option>
+        </select>
+        <span id="assetUpdated" class="text-xs text-slate-500">—</span>
+      </div>
+    </header>
+
+    <!-- Summary Bar -->
+    <section class="grid grid-cols-2 md:grid-cols-5 gap-3 mb-6">
+      <div class="bg-white rounded-xl shadow p-4">
+        <div class="text-xs text-slate-500">Total</div>
+        <div id="sumTotal" class="text-2xl font-semibold">0</div>
+      </div>
+      <div class="bg-white rounded-xl shadow p-4">
+        <div class="text-xs text-slate-500">By Type</div>
+        <div id="sumTypes" class="text-sm font-medium">—</div>
+      </div>
+      <div class="bg-white rounded-xl shadow p-4">
+        <div class="text-xs text-slate-500">Up for Replacement</div>
+        <div id="sumReplace" class="text-2xl font-semibold">0</div>
+      </div>
+      <div class="bg-white rounded-xl shadow p-4">
+        <div class="text-xs text-slate-500">Pending Patches</div>
+        <div id="sumPatch" class="text-2xl font-semibold">0</div>
+      </div>
+      <div class="bg-white rounded-xl shadow p-4">
+        <div class="text-xs text-slate-500">Pending OS Updates</div>
+        <div id="sumOS" class="text-2xl font-semibold">0</div>
+      </div>
+    </section>
+
+    <main class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+      <!-- Grid -->
+      <section class="lg:col-span-2">
+        <div id="assetGrid" class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4"></div>
+      </section>
+
+      <!-- Alerts + Assistant -->
+      <aside class="space-y-6">
+        <div class="bg-white rounded-xl shadow p-4">
+          <div class="flex items-center justify-between mb-3">
+            <h2 class="text-lg font-semibold">Alerts</h2>
+            <button id="clearAssetAlerts" class="text-xs px-2 py-1 rounded-md border border-slate-300 hover:bg-slate-50">Clear</button>
+          </div>
+          <div id="assetAlerts" class="space-y-2 max-h-[60vh] overflow-y-auto text-sm"></div>
+        </div>
+        <div class="bg-white rounded-xl shadow p-4">
+          <h2 class="text-lg font-semibold mb-2">Smart Assistant</h2>
+          <div id="assistantText" class="text-sm text-slate-800">No suggestions yet</div>
+        </div>
+      </aside>
+    </main>
+  </div>
+
+  <script>
+    const assetTypes = ['Laptop', 'Mobile Phone', 'Tablet'];
+    const statuses = ['provisioned', 'assigned', 'up-for-replacement', 'retired'];
+
+    let assets = [];
+    let assetAlerts = [];
+    let assetTimer = null;
+
+    const rnd = (min, max) => Math.floor(Math.random() * (max - min + 1)) + min;
+    const choose = (arr) => arr[Math.floor(Math.random() * arr.length)];
+    const iso = () => new Date().toLocaleString();
+
+    function createAsset() {
+      const type = choose(assetTypes);
+      const assigned = Math.random() < 0.7;
+      const ageMonths = rnd(1, 72);
+      return {
+        id: `AST-${Math.random().toString(36).slice(2, 8).toUpperCase()}`,
+        type,
+        status: choose(statuses),
+        patch: Math.random() < 0.7 ? 'applied' : 'pending',
+        os: Math.random() < 0.7 ? 'up-to-date' : 'pending',
+        user: assigned ? choose(['Alice','Bob','Chandra','Diego','Esha','Fatima','Giorgio']) : '',
+        last: iso(),
+        ageMonths
+      };
+    }
+
+    // Rendering
+    const grid = document.getElementById('assetGrid');
+    const sumTotal = document.getElementById('sumTotal');
+    const sumTypes = document.getElementById('sumTypes');
+    const sumReplace = document.getElementById('sumReplace');
+    const sumPatch = document.getElementById('sumPatch');
+    const sumOS = document.getElementById('sumOS');
+    const alertBox = document.getElementById('assetAlerts');
+    const assistantText = document.getElementById('assistantText');
+    const updated = document.getElementById('assetUpdated');
+
+    function renderAssets() {
+      sumTotal.textContent = assets.length;
+      const typeCounts = assetTypes.map(t => `${t}: ${assets.filter(a => a.type === t).length}`).join(' | ');
+      sumTypes.textContent = typeCounts || '—';
+      sumReplace.textContent = assets.filter(a => a.status === 'up-for-replacement').length;
+      sumPatch.textContent = assets.filter(a => a.patch === 'pending').length;
+      sumOS.textContent = assets.filter(a => a.os === 'pending').length;
+
+      grid.innerHTML = assets.map(a => `
+        <div class="bg-white rounded-xl shadow p-4 flex flex-col gap-3">
+          <div class="flex items-start justify-between">
+            <div>
+              <div class="text-sm text-slate-500">${a.id}</div>
+              <div class="font-semibold">${a.type}</div>
+              <div class="text-xs text-slate-500">Age: ${a.ageMonths} months</div>
+            </div>
+            <span class="px-2 py-1 text-xs rounded-full ${a.status === 'assigned' ? 'bg-green-100 text-green-700' : a.status === 'provisioned' ? 'bg-sky-100 text-sky-700' : a.status === 'up-for-replacement' ? 'bg-amber-100 text-amber-700' : 'bg-slate-200 text-slate-700'}">${a.status}</span>
+          </div>
+          <div class="grid grid-cols-2 gap-3 text-sm">
+            <div>
+              <div class="text-xs text-slate-500">Patch</div>
+              <div class="font-medium">${a.patch}</div>
+            </div>
+            <div>
+              <div class="text-xs text-slate-500">OS</div>
+              <div class="font-medium">${a.os}</div>
+            </div>
+            <div>
+              <div class="text-xs text-slate-500">User</div>
+              <div class="font-medium">${a.user || 'Unassigned'}</div>
+            </div>
+            <div>
+              <div class="text-xs text-slate-500">Last updated</div>
+              <div class="font-medium">${a.last}</div>
+            </div>
+          </div>
+          <div class="flex flex-wrap items-center gap-2 mt-1 text-xs">
+            <button class="px-3 py-2 rounded-lg border border-slate-300 hover:bg-slate-50" onclick="assign('${a.id}')">${a.user ? 'Unassign' : 'Assign'}</button>
+            <button class="px-3 py-2 rounded-lg border border-slate-300 hover:bg-slate-50" onclick="markPatch('${a.id}')">Mark Patch Applied</button>
+            <button class="px-3 py-2 rounded-lg border border-slate-300 hover:bg-slate-50" onclick="flagReplace('${a.id}')">Flag for Replacement</button>
+            <button class="px-3 py-2 rounded-lg bg-slate-900 text-white hover:bg-slate-800" onclick="retire('${a.id}')">Retire</button>
+          </div>
+        </div>
+      `).join('');
+
+      // Alerts
+      alertBox.innerHTML = assetAlerts.length ? assetAlerts.map(a => `
+        <div class="p-3 rounded-lg border ${a.severity === 'high' ? 'border-red-200 bg-red-50' : a.severity === 'medium' ? 'border-amber-200 bg-amber-50' : 'border-sky-200 bg-sky-50'}">
+          <div class="text-xs text-slate-500">${a.time}</div>
+          <div class="font-medium">${a.title}</div>
+          <div class="text-sm">${a.text}</div>
+        </div>
+      `).join('') : '<div class="text-slate-500 text-sm">No active alerts</div>';
+
+      // Assistant
+      assistantText.textContent = buildAssistantSuggestion();
+
+      updated.textContent = `Updated ${iso()}`;
+    }
+
+    // Controls
+    function assign(id) {
+      const a = assets.find(x => x.id === id);
+      if (!a) return;
+      if (a.user) {
+        a.user = '';
+      } else {
+        a.user = choose(['Alice','Bob','Chandra','Diego','Esha','Fatima','Giorgio']);
+      }
+      a.last = iso();
+      renderAssets();
+    }
+
+    function markPatch(id) {
+      const a = assets.find(x => x.id === id);
+      if (!a) return;
+      a.patch = 'applied';
+      a.last = iso();
+      renderAssets();
+    }
+
+    function flagReplace(id) {
+      const a = assets.find(x => x.id === id);
+      if (!a) return;
+      a.status = 'up-for-replacement';
+      a.last = iso();
+      renderAssets();
+    }
+
+    function retire(id) {
+      const a = assets.find(x => x.id === id);
+      if (!a) return;
+      a.status = 'retired';
+      a.user = '';
+      a.patch = 'applied';
+      a.os = 'up-to-date';
+      a.last = iso();
+      renderAssets();
+    }
+
+    document.getElementById('addAssetBtn').addEventListener('click', () => {
+      assets.push(createAsset());
+      evaluateAssetAlerts();
+      renderAssets();
+    });
+
+    document.getElementById('clearAssetAlerts').addEventListener('click', () => {
+      assetAlerts = [];
+      renderAssets();
+    });
+
+    document.getElementById('assetRefresh').addEventListener('change', (e) => {
+      if (assetTimer) clearInterval(assetTimer);
+      const v = e.target.value;
+      if (v !== 'off') assetTimer = setInterval(() => tickAssets(), Number(v) * 1000);
+    });
+
+    // Simulation + Alerts + Assistant
+    function pushAssetAlert(severity, title, text) {
+      assetAlerts.unshift({ severity, title, text, time: iso() });
+      if (assetAlerts.length > 100) assetAlerts.pop();
+    }
+
+    function evaluateAssetAlerts() {
+      assetAlerts = assetAlerts.filter(a => a.persist);
+      const now = Date.now();
+      assets.forEach(a => {
+        // OS overdue if pending and age > 24 months
+        if (a.os === 'pending' && a.ageMonths > 24) {
+          pushAssetAlert('high', `Overdue OS update: ${a.id}`, `Rationale: OS pending for a ${a.type} aged ${a.ageMonths} months. Heuristic: enforce OS updates on devices older than 24 months.`);
+        }
+        // Unassigned idle > 30 days (simulate via ageMonths proxy and last timestamp not changing)
+        if (!a.user) {
+          pushAssetAlert('medium', `Unassigned device: ${a.id}`, `Rationale: device is unassigned. Heuristic: reclaim idle assets within 30 days for cost control.`);
+        }
+        // Flagged for replacement
+        if (a.status === 'up-for-replacement') {
+          pushAssetAlert('info', `Replacement planned: ${a.id}`, `Rationale: device flagged for replacement. Heuristic: schedule refresh before failure curve spikes (~36 months).`);
+        }
+        // Patches pending
+        if (a.patch === 'pending') {
+          pushAssetAlert('medium', `Pending patch: ${a.id}`, `Rationale: critical patches pending. Heuristic: patch within 7 days to mitigate known CVEs.`);
+        }
+      });
+    }
+
+    function tickAssets() {
+      assets.forEach(a => {
+        // Randomly toggle patch or OS state
+        if (Math.random() < 0.2) a.patch = a.patch === 'applied' ? 'pending' : 'applied';
+        if (Math.random() < 0.15) a.os = a.os === 'up-to-date' ? 'pending' : 'up-to-date';
+        // Randomly change assignment
+        if (Math.random() < 0.1) a.user = a.user ? '' : choose(['Alice','Bob','Chandra','Diego','Esha','Fatima','Giorgio']);
+        // Aging
+        if (Math.random() < 0.05) a.ageMonths += 1;
+        a.last = iso();
+      });
+      evaluateAssetAlerts();
+      renderAssets();
+    }
+
+    function buildAssistantSuggestion() {
+      const pendingOS = assets.filter(a => a.os === 'pending');
+      const pendingPatch = assets.filter(a => a.patch === 'pending');
+      const idle = assets.filter(a => !a.user && a.status !== 'retired');
+      const replaceSoon = assets.filter(a => a.status === 'up-for-replacement');
+
+      if (pendingOS.length >= 5) return `Suggestion: schedule a bulk OS update for ${pendingOS.length} devices.`;
+      if (idle.length >= 3) return `Suggestion: reassign ${idle.length} idle devices to reduce carry cost.`;
+      if (pendingPatch.length >= 5) return `Suggestion: prioritize patching for ${pendingPatch.length} devices with pending patches.`;
+      if (replaceSoon.length >= 3) return `Suggestion: plan a replacement window for ${replaceSoon.length} devices.`;
+      return 'No immediate actions suggested.';
+    }
+
+    // Boot
+    for (let i = 0; i < 9; i++) assets.push(createAsset());
+    evaluateAssetAlerts();
+    renderAssets();
+    document.getElementById('assetRefresh').dispatchEvent(new Event('change'));
+  </script>
+</body>
+</html>
+
+
+<!-- =============================
+FILE 3: Coffee Shop Live Orders Dashboard (single-file HTML)
+============================= -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Coffee Shop Live Orders</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-amber-50 text-amber-950">
+  <div class="max-w-7xl mx-auto p-4 md:p-6">
+    <header class="flex flex-col md:flex-row md:items-center md:justify-between gap-3 mb-6">
+      <div>
+        <h1 class="text-2xl md:text-3xl font-semibold">Coffee Shop Live Orders</h1>
+        <p class="text-sm text-amber-700">Simulated orders dashboard</p>
+      </div>
+      <div class="flex flex-wrap items-center gap-2">
+        <button id="addOrder" class="px-3 py-2 text-sm rounded-lg bg-amber-900 text-amber-50 hover:bg-amber-800">Add Demo Order</button>
+        <label class="text-sm">Auto refresh</label>
+        <select id="orderRefresh" class="px-3 py-2 text-sm rounded-lg border border-amber-300 bg-white">
+          <option value="off">Off</option>
+          <option value="5">Every 5s</option>
+          <option value="10" selected>Every 10s</option>
+          <option value="30">Every 30s</option>
+          <option value="60">Every 60s</option>
+        </select>
+        <span id="ordersUpdated" class="text-xs text-amber-700">—</span>
+      </div>
+    </header>
+
+    <!-- Summary Bar -->
+    <section class="grid grid-cols-2 md:grid-cols-4 gap-3 mb-6">
+      <div class="bg-white rounded-xl shadow p-4">
+        <div class="text-xs text-amber-600">Total Orders</div>
+        <div id="sumOrders" class="text-2xl font-semibold">0</div>
+      </div>
+      <div class="bg-white rounded-xl shadow p-4">
+        <div class="text-xs text-amber-600">Ready</div>
+        <div id="sumReady" class="text-2xl font-semibold">0</div>
+      </div>
+      <div class="bg-white rounded-xl shadow p-4">
+        <div class="text-xs text-amber-600">Pending</div>
+        <div id="sumPending" class="text-2xl font-semibold">0</div>
+      </div>
+      <div class="bg-white rounded-xl shadow p-4">
+        <div class="text-xs text-amber-600">Revenue Today</div>
+        <div id="sumRevenue" class="text-2xl font-semibold">₹0</div>
+      </div>
+    </section>
+
+    <main class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+      <!-- Orders Grid -->
+      <section class="lg:col-span-2">
+        <div id="ordersGrid" class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4"></div>
+      </section>
+
+      <!-- Alerts + Assistant -->
+      <aside class="space-y-6">
+        <div class="bg-white rounded-xl shadow p-4">
+          <div class="flex items-center justify-between mb-3">
+            <h2 class="text-lg font-semibold">Alerts</h2>
+            <button id="clearOrderAlerts" class="text-xs px-2 py-1 rounded-md border border-amber-300 hover:bg-amber-50">Clear</button>
+          </div>
+          <div id="orderAlerts" class="space-y-2 max-h-[60vh] overflow-y-auto text-sm"></div>
+        </div>
+        <div class="bg-white rounded-xl shadow p-4">
+          <h2 class="text-lg font-semibold mb-2">Smart Assistant</h2>
+          <div id="orderAssistant" class="text-sm">No suggestions yet</div>
+        </div>
+      </aside>
+    </main>
+  </div>
+
+  <script>
+    const names = ['Aarav','Isha','Rohan','Meera','Kabir','Sara','Vikram','Anika'];
+    const items = [
+      { name: 'Espresso', price: 150 },
+      { name: 'Cappuccino', price: 220 },
+      { name: 'Latte', price: 230 },
+      { name: 'Americano', price: 180 },
+      { name: 'Masala Chai', price: 140 },
+      { name: 'Croissant', price: 120 },
+      { name: 'Blueberry Muffin', price: 130 },
+      { name: 'Paneer Puff', price: 110 }
+    ];
+    const payMethods = ['Cash','Card','UPI'];
+
+    let orders = [];
+    let orderAlerts = [];
+    let orderTimer = null;
+
+    const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
+    const iso = () => new Date().toLocaleString();
+
+    function totalAmt(lines) { return lines.reduce((s, l) => s + l.price, 0); }
+
+    function createOrder() {
+      const lineCount = Math.floor(Math.random() * 3) + 1;
+      const lines = Array.from({ length: lineCount }, () => pick(items));
+      return {
+        id: `ORD-${Math.random().toString(36).slice(2, 8).toUpperCase()}`,
+        customer: pick(names),
+        lines,
+        status: pick(['waiting','in progress','ready']),
+        method: pick(payMethods),
+        ts: Date.now(),
+        timeText: iso(),
+        cancelled: false
+      };
+    }
+
+    // Rendering
+    const grid = document.getElementById('ordersGrid');
+    const sumOrders = document.getElementById('sumOrders');
+    const sumReady = document.getElementById('sumReady');
+    const sumPending = document.getElementById('sumPending');
+    const sumRevenue = document.getElementById('sumRevenue');
+    const alertBox = document.getElementById('orderAlerts');
+    const assistant = document.getElementById('orderAssistant');
+    const updated = document.getElementById('ordersUpdated');
+
+    function renderOrders() {
+      sumOrders.textContent = orders.length;
+      sumReady.textContent = orders.filter(o => o.status === 'ready' && !o.cancelled).length;
+      sumPending.textContent = orders.filter(o => o.status !== 'ready' && !o.cancelled).length;
+      const revenue = orders.filter(o => !o.cancelled).reduce((s,o)=> s + totalAmt(o.lines), 0);
+      sumRevenue.textContent = `₹${revenue.toLocaleString('en-IN')}`;
+
+      grid.innerHTML = orders.map(o => `
+        <div class="bg-white rounded-xl shadow p-4 flex flex-col gap-3 ${o.cancelled ? 'opacity-60' : ''}">
+          <div class="flex items-start justify-between">
+            <div>
+              <div class="text-sm text-amber-600">${o.id}</div>
+              <div class="font-semibold">${o.customer}</div>
+              <div class="text-xs text-amber-600">${o.timeText}</div>
+            </div>
+            <span class="px-2 py-1 text-xs rounded-full ${o.cancelled ? 'bg-slate-200 text-slate-700' : o.status === 'ready' ? 'bg-green-100 text-green-700' : o.status === 'in progress' ? 'bg-sky-100 text-sky-700' : 'bg-amber-100 text-amber-700'}">${o.cancelled ? 'cancelled' : o.status}</span>
+          </div>
+          <ul class="text-sm list-disc pl-5">
+            ${o.lines.map(l => `<li>${l.name} — ₹${l.price}</li>`).join('')}
+          </ul>
+          <div class="text-sm"><span class="text-amber-600">Payment:</span> ${o.method} | <span class="text-amber-600">Total:</span> ₹${totalAmt(o.lines)}</div>
+          <div class="flex flex-wrap items-center gap-2 mt-1 text-xs">
+            <button class="px-3 py-2 rounded-lg border border-amber-300 hover:bg-amber-50" onclick="advance('${o.id}')">Advance Status</button>
+            <button class="px-3 py-2 rounded-lg bg-amber-900 text-amber-50 hover:bg-amber-800" onclick="cancelOrder('${o.id}')" ${o.cancelled ? 'disabled' : ''}>Cancel</button>
+          </div>
+        </div>
+      `).join('');
+
+      alertBox.innerHTML = orderAlerts.length ? orderAlerts.map(a => `
+        <div class="p-3 rounded-lg border ${a.severity === 'high' ? 'border-red-200 bg-red-50' : a.severity === 'medium' ? 'border-amber-200 bg-amber-50' : 'border-sky-200 bg-sky-50'}">
+          <div class="text-xs text-amber-600">${a.time}</div>
+          <div class="font-medium">${a.title}</div>
+          <div class="text-sm">${a.text}</div>
+        </div>
+      `).join('') : '<div class="text-amber-700 text-sm">No active alerts</div>';
+
+      assistant.textContent = buildOrderAssistant();
+      updated.textContent = `Updated ${iso()}`;
+    }
+
+    // Controls
+    function advance(id) {
+      const o = orders.find(x => x.id === id);
+      if (!o || o.cancelled) return;
+      o.status = o.status === 'waiting' ? 'in progress' : o.status === 'in progress' ? 'ready' : 'ready';
+      o.timeText = iso();
+      renderOrders();
+    }
+
+    function cancelOrder(id) {
+      const o = orders.find(x => x.id === id);
+      if (!o) return;
+      o.cancelled = true;
+      o.timeText = iso();
+      pushOrderAlert('info', `Order cancelled: ${o.id}`, `Rationale: manager action. Heuristic: surface cancellations to monitor service issues and waste.`);
+      renderOrders();
+    }
+
+    document.getElementById('addOrder').addEventListener('click', () => {
+      orders.push(createOrder());
+      evaluateOrderAlerts();
+      renderOrders();
+    });
+
+    document.getElementById('clearOrderAlerts').addEventListener('click', () => {
+      orderAlerts = [];
+      renderOrders();
+    });
+
+    document.getElementById('orderRefresh').addEventListener('change', (e) => {
+      const v = e.target.value;
+      if (orderTimer) clearInterval(orderTimer);
+      if (v !== 'off') orderTimer = setInterval(() => tickOrders(), Number(v) * 1000);
+    });
+
+    // Simulation + Alerts + Assistant
+    function pushOrderAlert(severity, title, text) {
+      orderAlerts.unshift({ severity, title, text, time: iso() });
+      if (orderAlerts.length > 100) orderAlerts.pop();
+    }
+
+    function evaluateOrderAlerts() {
+      orderAlerts = orderAlerts.filter(a => a.persist);
+      const now = Date.now();
+      orders.forEach(o => {
+        const elapsedMin = Math.floor((now - o.ts) / 60000);
+        if (!o.cancelled && o.status !== 'ready' && elapsedMin > 10) {
+          pushOrderAlert('high', `Long-waiting order: ${o.id}`, `Rationale: waiting ${elapsedMin} minutes. Heuristic: escalate when wait time exceeds 10 minutes.`);
+        }
+        const itemCount = o.lines.length;
+        if (!o.cancelled && itemCount >= 4) {
+          pushOrderAlert('medium', `Large group order: ${o.id}`, `Rationale: ${itemCount} items queued. Heuristic: flag large orders for prep planning.`);
+        }
+        if (o.cancelled) {
+          pushOrderAlert('info', `Order cancelled: ${o.id}`, `Rationale: cancellation recorded. Heuristic: track cancellations to adjust staffing and inventory.`);
+        }
+      });
+    }
+
+    function tickOrders() {
+      orders.forEach(o => {
+        if (o.cancelled) return;
+        // Probabilistic progress
+        if (Math.random() < 0.3) {
+          o.status = o.status === 'waiting' ? 'in progress' : o.status === 'in progress' ? 'ready' : 'ready';
+        }
+        o.timeText = iso();
+      });
+      evaluateOrderAlerts();
+      renderOrders();
+    }
+
+    function buildOrderAssistant() {
+      const waiting = orders.filter(o => o.status === 'waiting' && !o.cancelled);
+      const croissantsQueue = orders.reduce((s,o) => s + o.lines.filter(l => l.name.includes('Croissant')).length, 0);
+      const chaiQueue = orders.reduce((s,o) => s + o.lines.filter(l => l.name.includes('Chai')).length, 0);
+
+      if (waiting.length >= 6) return `Suggestion: shift a barista to espresso line — ${waiting.length} orders waiting.`;
+      if (croissantsQueue >= 8) return `Suggestion: prep more croissants — ${croissantsQueue} in queue.`;
+      if (chaiQueue >= 6) return `Suggestion: brew an extra pot of chai — ${chaiQueue} orders pending.`;
+      return 'No immediate improvements suggested.';
+    }
+
+    // Boot
+    for (let i = 0; i < 8; i++) orders.push(createOrder());
+    evaluateOrderAlerts();
+    renderOrders();
+    document.getElementById('orderRefresh').dispatchEvent(new Event('change'));
+  </script>
+</body>
+</html>
